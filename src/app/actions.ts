@@ -1,9 +1,10 @@
 "use server";
+import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cancelBooking, confirmationText, getAppointment } from "@/lib/booking";
-import { db, getAgent, listAgents, one, publish, run, saveDraft } from "@/lib/db";
+import { getAgent, listAgents, one, publish, run, saveDraft, tx } from "@/lib/db";
 import { addDocument, addFaq } from "@/lib/knowledge";
 import { insertAgent } from "@/lib/seed";
 import { TEMPLATES } from "@/lib/templates";
@@ -21,21 +22,22 @@ export type Result = { ok: boolean; message: string };
 const HINDI_NAMES = /आरोग्य केयर क्लिनिक|नॉर्थलाइन होम्स|विद्या इंस्टीट्यूट/;
 const fail = (e: unknown): Result => ({ ok: false, message: (e as Error).message });
 /** The customer a record belongs to. Table names are fixed in this file, never taken from the browser. */
-const ownerOf = (table: "knowledge" | "leads" | "appointments" | "messages", id: number) => one<{ b: number }>(`SELECT a.brand_id b FROM ${table} t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?`, id)?.b;
+const ownerOf = async (table: "knowledge" | "leads" | "appointments" | "messages", id: number) =>
+  (await one<{ b: number }>(`SELECT a.brand_id b FROM ${table} t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?`, id))?.b;
 const refresh = () => revalidatePath("/", "layout");
 
 export async function createAgent(form: FormData) {
   const k = String(form.get("industry")) as Industry;
   if (!Object.hasOwn(TEMPLATES, k)) return;
-  const brand = getBrand(Number(form.get("brand")));
+  const brand = await getBrand(Number(form.get("brand")));
   await guardManager(brand?.id);
   if (!brand || brand.main) return;
-  if (!mayAddAgent(brand.id)) redirect("/agents?limit=1");
-  const id = insertAgent(db(), k, false);
-  const draft = { ...getAgent(id)!.draft, businessName: brand.name };
+  if (!(await mayAddAgent(brand.id))) redirect("/agents?limit=1");
+  const id = await insertAgent(k, false);
+  const draft = { ...(await getAgent(id))!.draft, businessName: brand.name };
   for (const f of ["welcomeEn", "welcomeHi"] as const) draft[f] = TEMPLATES[k].config[f].replace(f === "welcomeEn" ? TEMPLATES[k].config.businessName : HINDI_NAMES, brand.name);
-  run("UPDATE agents SET brand_id = ? WHERE id = ?", brand.id, id);
-  saveDraft(id, draft);
+  await run("UPDATE agents SET brand_id = ? WHERE id = ?", brand.id, id);
+  await saveDraft(id, draft);
   refresh(); redirect(`/agents/${id}`);
 }
 
@@ -54,36 +56,37 @@ function validate(c: AgentConfig) {
   return null;
 }
 export async function saveAgent(id: number, c: AgentConfig, andPublish: boolean): Promise<Result> {
-  const user = await guardManager(brandOfAgent(id)), before = getAgent(id);
+  const user = await guardManager(await brandOfAgent(id)), before = await getAgent(id);
   // The dialled number decides which calls a receptionist receives, so only the owner may change it.
   if (before && user.role !== "owner") c = { ...c, phoneNumber: before.draft.phoneNumber };
   c = { ...c, record: !!c.record, languages: REGIONS.filter((r) => c.languages?.includes(r)), welcomes: Object.fromEntries(REGIONS.map((r) => [r, String(c.welcomes?.[r] ?? "").slice(0, 600)]).filter((x) => x[1].trim())) };
-  const problem = validate(c) ?? (c.phoneNumber && listAgents().some((a) => a.id !== id && [a.draft, a.published].some((x) => x?.phoneNumber && samePhone(x.phoneNumber, c.phoneNumber))) ? "Another receptionist already uses this phone number." : null);
+  const allAgents = await listAgents();
+  const problem = validate(c) ?? (c.phoneNumber && allAgents.some((a) => a.id !== id && [a.draft, a.published].some((x) => x?.phoneNumber && samePhone(x.phoneNumber, c.phoneNumber))) ? "Another receptionist already uses this phone number." : null);
   if (problem) return { ok: false, message: problem };
   if (!before) return { ok: false, message: "This receptionist no longer exists." };
-  saveDraft(id, c);
-  if (andPublish) publish(id);
+  await saveDraft(id, c);
+  if (andPublish) await publish(id);
   refresh();
   return { ok: true, message: andPublish ? "Published. New calls use this version." : "Draft saved. Publish it to use it on calls." };
 }
 export async function restoreVersion(agentId: number, version: number) {
-  const user = await guardManager(brandOfAgent(agentId)), before = getAgent(agentId);
-  const v = one<{ config: string }>("SELECT config FROM agent_versions WHERE agent_id = ? AND version = ?", agentId, version);
-  if (v && before) saveDraft(agentId, { ...JSON.parse(v.config), ...(user.role === "owner" ? {} : { phoneNumber: before.draft.phoneNumber }) });
+  const user = await guardManager(await brandOfAgent(agentId)), before = await getAgent(agentId);
+  const v = await one<{ config: string }>("SELECT config FROM agent_versions WHERE agent_id = ? AND version = ?", agentId, version);
+  if (v && before) await saveDraft(agentId, { ...JSON.parse(v.config), ...(user.role === "owner" ? {} : { phoneNumber: before.draft.phoneNumber }) });
   refresh();
 }
 
 export async function addKnowledge(agentId: number, _: Result | null, form: FormData): Promise<Result> {
-  await guardManager(brandOfAgent(agentId));
+  await guardManager(await brandOfAgent(agentId));
   const s = (k: string) => String(form.get(k) ?? "").trim();
   try {
     let message = "Added.";
     if (s("kind") === "faq") {
       if (!s("question") || !s("answer")) throw new Error("Add both a question and an answer.");
-      addFaq(agentId, s("question"), s("answer"), s("answerHi"));
+      await addFaq(agentId, s("question"), s("answer"), s("answerHi"));
     } else if (s("kind") === "website") {
       const p = await fetchPage(s("url"));
-      const n = addDocument(agentId, p.title, "website", p.url, p.text);
+      const n = await addDocument(agentId, p.title, "website", p.url, p.text);
       message = `Imported “${p.title}” in ${n} ${n === 1 ? "section" : "sections"}.`;
     } else {
       const f = form.get("file") as File | null;
@@ -95,7 +98,7 @@ export async function addKnowledge(agentId: number, _: Result | null, form: Form
       else if (ext === "docx") text = (await (await import("mammoth")).default.extractRawText({ buffer: bytes })).value;
       else if (["txt", "md", "csv"].includes(ext)) text = bytes.toString("utf8");
       else throw new Error("Use a PDF, DOCX, TXT, MD or CSV file.");
-      const n = addDocument(agentId, f.name, "file", f.name, text);
+      const n = await addDocument(agentId, f.name, "file", f.name, text);
       message = `Added “${f.name}” in ${n} ${n === 1 ? "section" : "sections"}.`;
     }
     refresh();
@@ -103,45 +106,45 @@ export async function addKnowledge(agentId: number, _: Result | null, form: Form
   } catch (e) { return fail(e); }
 }
 export async function deleteKnowledge(id: number) {
-  await guardManager(ownerOf("knowledge", id));
-  run("DELETE FROM knowledge WHERE id = ?", id); refresh();
+  await guardManager(await ownerOf("knowledge", id));
+  await run("DELETE FROM knowledge WHERE id = ?", id); refresh();
 }
 
 export async function setLeadStatus(id: number, status: string) {
-  await guardStaff(ownerOf("leads", id));
-  if (["new", "contacted", "won", "lost"].includes(status)) run("UPDATE leads SET status = ? WHERE id = ?", status, id);
+  await guardStaff(await ownerOf("leads", id));
+  if (["new", "contacted", "won", "lost"].includes(status)) await run("UPDATE leads SET status = ? WHERE id = ?", status, id);
   refresh();
 }
 export async function cancelAppointment(id: number) {
-  await guardStaff(ownerOf("appointments", id));
-  const a = getAppointment(id);
-  if (a && cancelBooking(id) && !a.sample) {
-    const c = getAgent(a.agent_id)?.published ?? getAgent(a.agent_id)?.draft;
-    if (c) queueMessage({ agentId: a.agent_id, callId: null, to: a.phone, body: confirmationText(c, a, "cancelled") });
+  await guardStaff(await ownerOf("appointments", id));
+  const a = await getAppointment(id);
+  if (a && (await cancelBooking(id)) && !a.sample) {
+    const ag = await getAgent(a.agent_id), c = ag?.published ?? ag?.draft;
+    if (c) await queueMessage({ agentId: a.agent_id, callId: null, to: a.phone, body: confirmationText(c, a, "cancelled") });
   }
   refresh();
 }
 export async function retryMessage(id: number) {
-  await guardStaff(ownerOf("messages", id));
-  if (whatsappReady() && one("SELECT 1 FROM messages WHERE id = ? AND status = 'failed'", id)) await deliver(id);
+  await guardStaff(await ownerOf("messages", id));
+  if (whatsappReady() && (await one("SELECT 1 FROM messages WHERE id = ? AND status = 'failed'", id))) await deliver(id);
   refresh();
 }
 export async function clearSamples() {
   await guardOwner();
-  db().transaction(() => { for (const t of ["appointments", "leads", "messages", "calls"]) run(`DELETE FROM ${t} WHERE sample = 1`); })();
+  await tx(async () => { for (const t of ["appointments", "leads", "messages", "calls"]) await run(`DELETE FROM ${t} WHERE sample = 1`); });
   refresh();
 }
 
 export async function openWorkspace(id: number) {
   await guardOwner();
-  if (getBrand(id)) (await cookies()).set("workspace", String(id), { httpOnly: true, sameSite: "lax", path: "/", maxAge: 31_536_000 });
+  if (await getBrand(id)) (await cookies()).set("workspace", String(id), { httpOnly: true, sameSite: "lax", path: "/", maxAge: 31_536_000 });
   refresh(); redirect("/");
 }
 export async function createBrand(_: Result | null, form: FormData): Promise<Result> {
   await guardOwner();
   const name = String(form.get("name") ?? "").trim().slice(0, 60);
   if (!name) return { ok: false, message: "Enter the customer's name." };
-  const id = run("INSERT INTO brands (name, color, login_code, updated_at) VALUES (?,?,lower(hex(randomblob(6))),?)", name, "#7a5cf0", new Date().toISOString()).lastInsertRowid;
+  const id = (await run("INSERT INTO brands (name, color, login_code, updated_at) VALUES (?,?,?,?)", name, "#7a5cf0", crypto.randomBytes(6).toString("hex"), new Date().toISOString())).lastInsertRowid;
   refresh(); redirect(`/branding/${id}`);
 }
 function logoType(b: Buffer): string | null {
@@ -153,7 +156,7 @@ function logoType(b: Buffer): string | null {
 export async function saveBrand(id: number, _: Result | null, form: FormData): Promise<Result> {
   const user = await guardManager(id);
   const s = (k: string) => String(form.get(k) ?? "").trim(), name = s("name").slice(0, 60), file = form.get("logo") as File | null;
-  const before = getBrand(id);
+  const before = await getBrand(id);
   if (!before) return { ok: false, message: "This customer no longer exists." };
   if (!name) return { ok: false, message: "Enter a name." };
   if (!isHex(s("color"))) return { ok: false, message: "Write the colour as six digits, like #0E8F7E." };
@@ -164,18 +167,18 @@ export async function saveBrand(id: number, _: Result | null, form: FormData): P
     logo = Buffer.from(await file.arrayBuffer()); type = logoType(logo);
     if (!type) return { ok: false, message: "Use a PNG, JPG, WebP or SVG logo." };
   }
-  db().transaction(() => {
-    run("UPDATE brands SET name = ?, color = ?, theme = ?, font = ?, corners = ?, support = ?, powered = ?, updated_at = ? WHERE id = ?",
+  await tx(async () => {
+    await run("UPDATE brands SET name = ?, color = ?, theme = ?, font = ?, corners = ?, support = ?, powered = ?, updated_at = ? WHERE id = ?",
       name, s("color").toLowerCase(), s("theme"), s("font"), s("corners"), s("support").slice(0, 120), user.role === "owner" ? (form.get("powered") ? 1 : 0) : before.powered, new Date().toISOString(), id);
-    if (logo) run("UPDATE brands SET logo = ?, logo_type = ? WHERE id = ?", logo, type, id);
-    else if (s("removeLogo")) run("UPDATE brands SET logo = NULL, logo_type = NULL WHERE id = ?", id);
-  })();
+    if (logo) await run("UPDATE brands SET logo = ?, logo_type = ? WHERE id = ?", logo, type, id);
+    else if (s("removeLogo")) await run("UPDATE brands SET logo = NULL, logo_type = NULL WHERE id = ?", id);
+  });
   refresh();
   return { ok: true, message: "Branding saved." };
 }
 export async function deleteBrand(id: number) {
   await guardOwner();
-  if (getBrand(id)?.main || one("SELECT 1 FROM users WHERE brand_id = ?", id) || one("SELECT 1 FROM agents WHERE brand_id = ?", id)) return;
-  run("DELETE FROM brands WHERE id = ?", id);
+  if ((await getBrand(id))?.main || (await one("SELECT 1 FROM users WHERE brand_id = ?", id)) || (await one("SELECT 1 FROM agents WHERE brand_id = ?", id))) return;
+  await run("DELETE FROM brands WHERE id = ?", id);
   refresh(); redirect("/branding");
 }

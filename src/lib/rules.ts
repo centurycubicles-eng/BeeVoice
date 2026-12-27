@@ -23,7 +23,7 @@ const ANY = "any,anyone,anybody,whoever,koi bhi,कोई भी";
 const HELLO = "hi,hello,hey,namaste,namaskar,नमस्ते,नमस्कार,हेलो,हैलो";
 
 /** Scripted receptionist. Works offline, never states a fact that is not in the knowledge base. */
-export function rulesTurn(desk: Desk, st: State, input: string): string {
+export async function rulesTurn(desk: Desk, st: State, input: string): Promise<string> {
   const { cfg, agentId } = desk; // st.lang is already set to the language of this sentence
   const L = (en: string, hi: string, hing: string) => (st.lang === "hi" ? hi : st.lang === "hing" ? hing : en);
   const say = (pending: string | null, text: string) => { st.pending = pending; return text; };
@@ -34,16 +34,16 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
   const reset = () => { st.flow = null; st.resource = st.date = st.time = undefined; st.offered = undefined; st.part = null; st.mode = undefined; st.targetId = undefined; };
 
   if (cfg.emergencyKeywords && hasAny(input, cfg.emergencyKeywords)) {
-    desk.flag("Possible emergency mentioned by caller");
-    const moved = desk.transfer("Possible emergency");
+    await desk.flag("Possible emergency mentioned by caller");
+    const moved = await desk.transfer("Possible emergency");
     if (!moved) reset();
     return say(null, L("This may be an emergency. Please call 112, or 108 for an ambulance, right away.", "यह इमरजेंसी हो सकती है। कृपया तुरंत 112 पर, या एम्बुलेंस के लिए 108 पर कॉल करें।", "Yeh emergency ho sakti hai. Please turant 112 par, ya ambulance ke liye 108 par call karein.")
       + (moved ? " " + L("I'm also connecting you to our staff now.", "मैं आपको अभी हमारे स्टाफ से भी जोड़ रही हूँ।".replace("रही हूँ", cfg.voice === "male" ? "रहा हूँ" : "रही हूँ"), "Main aapko abhi hamare staff se bhi connect kar raha hoon.".replace("raha", cfg.voice === "male" ? "raha" : "rahi")) : ""));
   }
   if (hasAny(input, cfg.transferKeywords)) {
-    if (desk.transfer("Caller asked for a person")) return say(null, L("Of course. I'm connecting you to our team now.", "ज़रूर, आपको अभी हमारी टीम से जोड़ा जा रहा है।", "Zaroor, aapko abhi hamari team se connect kiya ja raha hai."));
+    if (await desk.transfer("Caller asked for a person")) return say(null, L("Of course. I'm connecting you to our team now.", "ज़रूर, आपको अभी हमारी टीम से जोड़ा जा रहा है।", "Zaroor, aapko abhi hamari team se connect kiya ja raha hai."));
     reset(); st.flow = "callback"; st.topic = "Asked to speak to a person";
-    return L("Nobody is free to take the call right now, so I'll arrange a call back. ", "अभी कोई उपलब्ध नहीं है, इसलिए मैं कॉल बैक तय कर देती हूँ। ".replace("देती", cfg.voice === "male" ? "देता" : "देती"), "Abhi koi available nahi hai, isliye call back arrange ho jayega. ") + contact();
+    return L("Nobody is free to take the call right now, so I'll arrange a call back. ", "अभी कोई उपलब्ध नहीं है, इसलिए मैं कॉल बैक तय कर देती हूँ। ".replace("देती", cfg.voice === "male" ? "देता" : "देती"), "Abhi koi available nahi hai, isliye call back arrange ho jayega. ") + (await contact());
   }
 
   const change = hasAny(input, CHANGE);
@@ -53,23 +53,23 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
   }
   return route();
 
-  function route(): string {
+  async function route(): Promise<string> {
     if (change) return startChange();
     const book = hasAny(input, BOOK), q = isQuestion(input);
-    const hits = searchKnowledge(agentId, input), top = hits[0];
-    if (q && top && top.score >= 0.5) return answer(top) + " " + (st.pending = null, followUp());
+    const hits = await searchKnowledge(agentId, input), top = hits[0];
+    if (q && top && top.score >= 0.5) return (await answer(top)) + " " + (st.pending = null, followUp());
     if (book && !(q && top && top.score >= 0.6)) return startBook();
     if (hasAny(input, BYE) || (hasAny(input, THANKS) && st.done)) return bye();
     if (hasAny(input, THANKS)) return say("more", L("You're welcome. ", "आपका स्वागत है। ", "Aapka swagat hai. ") + more());
     if (cfg.questions.length && (hasAny(input, LEAD) || (cfg.industry === "realestate" && isYes(input)))) { st.flow = "lead"; prefill(); return nextLead(); }
-    if (top && top.score >= 0.45) return answer(top) + " " + followUp();
+    if (top && top.score >= 0.45) return (await answer(top)) + " " + followUp();
     if (matchResource() || parseDate(input)) return startBook();
     if (hasAny(input, HELLO) && words(input).length <= 4) return L("Hello! How can I help you?", "नमस्ते! मैं आपकी क्या मदद करूँ?", "Namaste! Main aapki kya help karoon?");
     return unknown();
   }
 
-  function answer(h: { answer: string; answerHi: string; title: string }) {
-    desk.answered(h.title); st.misses = 0; st.done = true;
+  async function answer(h: { answer: string; answerHi: string; title: string }) {
+    await desk.answered(h.title); st.misses = 0; st.done = true;
     return st.lang === "hi" && h.answerHi ? h.answerHi : h.answer;
   }
   function followUp() {
@@ -90,14 +90,14 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
   // ---- shared contact capture ----
   function askName() { return say("name", L("May I have your name, please?", "कृपया अपना नाम बताइए।", "Aapka naam kya hai?")); }
   function askPhone() { return say("phone", L("What's the best 10-digit mobile number to reach you on?", "कृपया अपना 10 अंकों का मोबाइल नंबर बताइए।", "Aapka 10 digit mobile number kya hai?")); }
-  function contact(): string { return !st.slots.name ? askName() : !st.slots.phone ? askPhone() : proceed(); }
-  function proceed(): string {
+  async function contact(): Promise<string> { return !st.slots.name ? askName() : !st.slots.phone ? askPhone() : proceed(); }
+  async function proceed(): Promise<string> {
     if (st.flow === "book") return nextBook();
     if (st.flow === "lead") return nextLead();
     if (st.flow === "change") return nextChange();
     if (st.flow === "callback") {
       if (!st.slots.name || !st.slots.phone) return contact();
-      desk.saveLead({ name: st.slots.name, phone: st.slots.phone, requirement: `Call back: ${st.topic ?? "general enquiry"}`, score: "warm" });
+      await desk.saveLead({ name: st.slots.name, phone: st.slots.phone, requirement: `Call back: ${st.topic ?? "general enquiry"}`, score: "warm" });
       reset(); st.done = true;
       return say("more", L(`Thank you, ${st.slots.name}. Our team will call you back. `, `धन्यवाद ${st.slots.name}। हमारी टीम आपको कॉल करेगी। `, `Shukriya ${st.slots.name}. Hamari team aapko call karegi. `) + more());
     }
@@ -115,13 +115,13 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
     put("location", t.match(/(?:sector|सेक्टर) ?\d+/)?.[0]);
     put("course", t.match(/(?:^| )(mba|mca|bca|bba|b ?com|एमबीए|एमसीए|बीसीए|बीबीए)(?= |$)/)?.[1]?.toUpperCase());
   }
-  function nextLead(): string {
+  async function nextLead(): Promise<string> {
     const q = cfg.questions.find((x) => !st.slots[x.key]);
     if (q) return say("q:" + q.key, ask(q));
     if (!st.slots.name || !st.slots.phone) return contact();
     const details = Object.fromEntries(cfg.questions.map((x) => [x.label, st.slots[x.key]]));
     const vague = Object.values(details).filter((v) => hasAny(v, "not sure,dont know,pata nahi,पता नहीं")).length;
-    desk.saveLead({ name: st.slots.name, phone: st.slots.phone, requirement: Object.values(details).join(", "), details, score: vague ? "cold" : "warm" });
+    await desk.saveLead({ name: st.slots.name, phone: st.slots.phone, requirement: Object.values(details).join(", "), details, score: vague ? "cold" : "warm" });
     reset(); st.done = true;
     const thanks = L(`Thank you, ${st.slots.name}. I've noted your requirement. `, `धन्यवाद ${st.slots.name}। आपकी ज़रूरत नोट हो गई है। `, `Shukriya ${st.slots.name}. Aapki requirement note ho gayi hai. `);
     return thanks + followUp();
@@ -137,23 +137,23 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
     if (t) st.time = t; else { const p = parsePart(input); if (p) st.part = p; }
     return !!(d || t);
   }
-  function startBook(): string {
+  async function startBook(): Promise<string> {
     st.flow = "book"; st.misses = 0;
     st.resource ??= (cfg.resources.length === 1 ? cfg.resources[0] : matchResource())?.name;
     if (!cfg.resources.length) { st.flow = "callback"; st.topic = "Wants an appointment"; return contact(); }
     readWhen();
     return nextBook();
   }
-  function nextBook(): string {
+  async function nextBook(): Promise<string> {
     if (!st.resource) return say("resource", L("Who or what would you like to book? We have ", "आप किसके लिए बुक करना चाहेंगे? हमारे यहाँ हैं: ", "Aap kiske liye book karna chahenge? Hamare paas hain ")
       + list(cfg.resources.map((r) => `${r.name} (${r.detail})`)) + L(".", "।", "."));
     if (!st.date) return say("when", L("Which day would you like to come?", "आप किस दिन आना चाहेंगे?", "Aap kis din aana chahenge?"));
-    const slots = slotsFor(agentId, cfg, st.resource, st.date);
+    const slots = await slotsFor(agentId, cfg, st.resource, st.date);
     if (!slots.length) {
-      const wanted = st.date, next = nextOpenDay(agentId, cfg, st.resource, wanted < today() ? today() : wanted);
-      if (!next) { st.flow = "callback"; st.topic = `No slot found for ${st.resource}`; return L("I can't find an open slot, so our team will call you. ", "अभी कोई स्लॉट खाली नहीं है, हमारी टीम आपको कॉल करेगी। ", "Abhi koi slot khaali nahi hai, hamari team aapko call karegi. ") + contact(); }
+      const wanted = st.date, next = await nextOpenDay(agentId, cfg, st.resource, wanted < today() ? today() : wanted);
+      if (!next) { st.flow = "callback"; st.topic = `No slot found for ${st.resource}`; return L("I can't find an open slot, so our team will call you. ", "अभी कोई स्लॉट खाली नहीं है, हमारी टीम आपको कॉल करेगी। ", "Abhi koi slot khaali nahi hai, hamari team aapko call karegi. ") + (await contact()); }
       st.date = next; st.time = undefined;
-      return L(`There's nothing available ${day(wanted) === dateLabel(wanted) ? "on " : ""}${day(wanted)}. `, `${day(wanted)} कोई स्लॉट खाली नहीं है। `, `${day(wanted)} koi slot khaali nahi hai. `) + offer(slotsFor(agentId, cfg, st.resource, next));
+      return L(`There's nothing available ${day(wanted) === dateLabel(wanted) ? "on " : ""}${day(wanted)}. `, `${day(wanted)} कोई स्लॉट खाली नहीं है। `, `${day(wanted)} koi slot khaali nahi hai. `) + offer(await slotsFor(agentId, cfg, st.resource, next));
     }
     if (!st.time) return offer(slots);
     if (!slots.includes(st.time)) { const near = st.time; st.time = undefined; return L(`${time12(near)} isn't available. `, `${time12(near)} का समय खाली नहीं है। `, `${time12(near)} available nahi hai. `) + offer(slots, near); }
@@ -169,9 +169,9 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
       `${st.resource} के लिए ${day(st.date!)} ${list(st.offered.map(time12))} खाली है। कौन सा समय ठीक रहेगा?`,
       `${st.resource} ke liye ${day(st.date!)} ${list(st.offered.map(time12))} available hai. Kaunsa time theek rahega?`));
   }
-  function finishBook(): string {
-    const r = desk.book({ resource: st.resource!, date: st.date!, time: st.time!, name: st.slots.name, phone: st.slots.phone, replaceId: st.targetId });
-    if (!r.ok) { st.time = undefined; return L("Sorry, that slot was just taken. ", "माफ़ कीजिए, वह स्लॉट अभी भर गया। ", "Sorry, woh slot abhi bhar gaya. ") + nextBook(); }
+  async function finishBook(): Promise<string> {
+    const r = await desk.book({ resource: st.resource!, date: st.date!, time: st.time!, name: st.slots.name, phone: st.slots.phone, replaceId: st.targetId });
+    if (!r.ok) { st.time = undefined; return L("Sorry, that slot was just taken. ", "माफ़ कीजिए, वह स्लॉट अभी भर गया। ", "Sorry, woh slot abhi bhar gaya. ") + (await nextBook()); }
     const sent = whatsappReady();
     const text = L(`Done. Your ${cfg.bookingNoun} is confirmed for ${day(st.date!)} at ${time12(st.time!)}.${sent ? " The details are on their way on WhatsApp." : ""} `,
       `हो गया। आपकी बुकिंग ${day(st.date!)} ${time12(st.time!)} के लिए पक्की है।${sent ? " जानकारी व्हाट्सऐप पर भेजी जा रही है।" : ""} `,
@@ -181,10 +181,10 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
   }
 
   // ---- cancel or reschedule ----
-  function startChange(): string { st.flow = "change"; st.mode = hasAny(input, MOVE) ? "move" : "cancel"; return nextChange(); }
-  function nextChange(): string {
+  async function startChange(): Promise<string> { st.flow = "change"; st.mode = hasAny(input, MOVE) ? "move" : "cancel"; return nextChange(); }
+  async function nextChange(): Promise<string> {
     if (!st.slots.name || !st.slots.phone) return contact();
-    const a = findBooking(agentId, st.slots.phone, st.slots.name);
+    const a = await findBooking(agentId, st.slots.phone, st.slots.name);
     if (!a) {
       st.topic = `Could not find a booking to ${st.mode === "move" ? "reschedule" : "cancel"}`;
       reset();
@@ -200,19 +200,19 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
   }
 
   /** Answers a side question without losing the caller's place in the flow. */
-  function detour(repeat: () => string): string | null {
+  async function detour(repeat: () => string | Promise<string>): Promise<string | null> {
     if (!isQuestion(input)) return null;
-    const h = searchKnowledge(agentId, input)[0];
-    return h && h.score >= 0.45 ? answer(h) + " " + repeat() : null;
+    const h = (await searchKnowledge(agentId, input))[0];
+    return h && h.score >= 0.45 ? (await answer(h)) + " " + (await repeat()) : null;
   }
-  function again(repeat: () => string) { return L("Sorry, I didn't get that. ", "माफ़ कीजिए, समझ नहीं आया। ", "Sorry, samajh nahi aaya. ") + repeat(); }
+  async function again(repeat: () => string | Promise<string>) { return L("Sorry, I didn't get that. ", "माफ़ कीजिए, समझ नहीं आया। ", "Sorry, samajh nahi aaya. ") + (await repeat()); }
 
-  function handlePending(p: string): string {
+  async function handlePending(p: string): Promise<string> {
     st.pending = null; // each branch below asks its own next question
     if (p.startsWith("q:")) {
       const q = cfg.questions.find((x) => "q:" + x.key === p);
       if (!q) return nextLead();
-      const d = detour(() => say(p, ask(q))); if (d) return d;
+      const d = await detour(() => say(p, ask(q))); if (d) return d;
       prefill();
       st.slots[q.key] ??= input.trim().slice(0, 200);
       return nextLead();
@@ -220,20 +220,20 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
     if (p !== "confirm" && p !== "confirmCancel" && hasAny(input, BYE) && !parsePhone(input)) return bye();
     switch (p) {
       case "name": {
-        const d = detour(askName); if (d) return d;
+        const d = await detour(askName); if (d) return d;
         const n = parseName(input); if (!n) return again(askName);
         st.slots.name = n; return contact();
       }
       case "phone": {
         const n = parsePhone(input);
         if (n) { st.slots.phone = n; return proceed(); }
-        return detour(askPhone) ?? again(askPhone);
+        return (await detour(askPhone)) ?? again(askPhone);
       }
       case "resource": {
         const r = matchResource() ?? (hasAny(input, ANY) ? cfg.resources[0] : undefined);
         readWhen();
         if (r) { st.resource = r.name; return nextBook(); }
-        return detour(nextBook) ?? again(nextBook);
+        return (await detour(nextBook)) ?? again(nextBook);
       }
       case "when": {
         const other = matchResource(); if (other && !st.targetId) st.resource = other.name;
@@ -242,19 +242,19 @@ export function rulesTurn(desk: Desk, st: State, input: string): string {
         if (idx >= 0 && o[idx] && !parseDate(input)) { st.time = o[idx]; return nextBook(); }
         if (readWhen(!!st.offered?.length) || parsePart(input) || other) return nextBook();
         if (o.length === 1 && isYes(input)) { st.time = o[0]; return nextBook(); }
-        return detour(nextBook) ?? again(nextBook);
+        return (await detour(nextBook)) ?? again(nextBook);
       }
       case "confirm": {
         const before = `${st.date} ${st.time}`;
         if (readWhen() && `${st.date} ${st.time}` !== before) return nextBook();
         if (isNo(input)) { st.time = undefined; st.date = undefined; st.offered = undefined; return say("when", L("No problem. Which day and time would you prefer?", "कोई बात नहीं। आप कौन सा दिन और समय चाहेंगे?", "Koi baat nahi. Kaunsa din aur time chahiye?")); }
         if (isYes(input) || hasAny(input, "book it,book,बुक")) return finishBook();
-        return detour(nextBook) ?? again(nextBook);
+        return (await detour(nextBook)) ?? again(nextBook);
       }
       case "confirmCancel":
         if (isNo(input) && !change) { reset(); return say("more", L("Okay, I've left it as it is. ", "ठीक है, बुकिंग वैसी ही रहेगी। ", "Theek hai, booking waisi hi rahegi. ") + more()); }
         if (isYes(input) || change) {
-          const ok = st.targetId ? desk.cancel(st.targetId) : false; reset(); st.done = true;
+          const ok = st.targetId ? await desk.cancel(st.targetId) : false; reset(); st.done = true;
           return say("more", (ok ? L("Your booking is cancelled. ", "आपकी बुकिंग कैंसिल हो गई है। ", "Aapki booking cancel ho gayi hai. ") : L("That booking was already changed. ", "वह बुकिंग पहले ही बदल चुकी है। ", "Woh booking pehle hi badal chuki hai. ")) + more());
         }
         return again(nextChange);

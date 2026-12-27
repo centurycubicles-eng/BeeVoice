@@ -87,7 +87,7 @@ class AudioCall {
   }
   audio(b: Buffer) { if (this.closed) return; if (!this.ready) { if (this.early.length < 100) this.early.push(b); return; } this.rec?.caller(b); this.listener!.push(b); }
   stop() { if (this.closed) return; this.closed = true; this.listener?.close(); this.speaker?.close(); this.talk?.release(); this.rec?.finish(); }
-  dropped() { this.stop(); if (this.id && getCall(this.id)?.status === "live") void endCall(this.id); }
+  dropped() { this.stop(); if (this.id) void getCall(this.id).then(async (c) => { if (c?.status === "live") await endCall(this.id); }); }
 }
 
 export function exotelLine(ws: WebSocket) {

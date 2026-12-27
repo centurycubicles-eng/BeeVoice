@@ -8,20 +8,20 @@ const COOKIE = "beevoice_session";
 export const sessionToken = async () => (await cookies()).get(COOKIE)?.value ?? "";
 
 /** Read once per request, straight from the database, so removing someone takes effect immediately. */
-export const currentUser = cache(async (): Promise<User | null> => { const t = await sessionToken(); return (t && sessionUser(t)) || null; });
+export const currentUser = cache(async (): Promise<User | null> => { const t = await sessionToken(); return (t && (await sessionUser(t))) || null; });
 export async function requireUser(): Promise<User> {
   const u = await currentUser();
-  if (!u) redirect(noUsersYet() ? "/setup" : "/login");
+  if (!u) redirect((await noUsersYet()) ? "/setup" : "/login");
   return u;
 }
 export async function startSession(userId: number) {
   const https = (await headers()).get("x-forwarded-proto")?.split(",")[0].trim() === "https";
-  (await cookies()).set(COOKIE, openSession(userId), { httpOnly: true, sameSite: "lax", secure: https, path: "/", maxAge: SESSION_DAYS * 86_400 });
+  (await cookies()).set(COOKIE, await openSession(userId), { httpOnly: true, sameSite: "lax", secure: https, path: "/", maxAge: SESSION_DAYS * 86_400 });
 }
 export const clearSessionCookie = async () => { (await cookies()).delete(COOKIE); };
 
 export const canSee = (u: User, brandId: number | null | undefined) => u.role === "owner" || (brandId != null && u.brand_id === brandId);
-export const brandOfAgent = (agentId: number) => one<{ b: number }>("SELECT brand_id b FROM agents WHERE id = ?", agentId)?.b;
+export const brandOfAgent = async (agentId: number) => (await one<{ b: number }>("SELECT brand_id b FROM agents WHERE id = ?", agentId))?.b;
 
 /** Guards for server actions. Every action must call one: the browser can send any id it likes. */
 export async function guardOwner() { const u = await requireUser(); if (u.role !== "owner") notFound(); return u; }

@@ -13,20 +13,26 @@ process.env.BEEVOICE_DB = path.join(dir, "t.db");
 delete process.env.OPENAI_API_KEY; delete process.env.WHATSAPP_TOKEN;
 
 async function main() {
-  const { all, db, getAgent, one, run } = await import("../src/lib/db"); const a = await import("../src/lib/accounts");
+  const { all, sqliteHandle, getAgent, one, run } = await import("../src/lib/db"); const a = await import("../src/lib/accounts");
   const pw = crypto.randomBytes(12).toString("base64url");
-  const person = (role: string, brandId: number | null) => { const id = a.addUser(owner, { name: role, email: `${role}${brandId}@x.test`, role, brandId }).id; return { id, cookie: "beevoice_session=" + a.openSession(id) }; };
-  const owner = a.getUser(await a.createFirstOwner("Owner", "owner@x.test", pw))!;
-  const [clinic, homes] = [1, 2].map((id) => getAgent(id)!.brand_id);
-  const who = { owner: "beevoice_session=" + a.openSession(owner.id), manager: person("manager", clinic), staff: person("staff", clinic), rival: person("manager", homes) };
+  const owner = (await a.getUser(await a.createFirstOwner("Owner", "owner@x.test", pw)))!;
+  const person = async (role: string, brandId: number | null) => {
+    const id = (await a.addUser(owner, { name: role, email: `${role}${brandId}@x.test`, role, brandId })).id;
+    return { id, cookie: "beevoice_session=" + (await a.openSession(id)) };
+  };
+  const clinic = (await getAgent(1))!.brand_id, homes = (await getAgent(2))!.brand_id;
+  const who = { owner: "beevoice_session=" + (await a.openSession(owner.id)), manager: await person("manager", clinic), staff: await person("staff", clinic), rival: await person("manager", homes) };
   const smtp = fakeSmtp(), smtpPort = await smtp.listen();
   const env = { ...process.env, NODE_ENV: "production" as const, PORT: String(PORT), GOOGLE_CLIENT_ID: "g", GOOGLE_CLIENT_SECRET: "g", RAZORPAY_WEBHOOK_SECRET: "r", EXOTEL_STREAM_KEY: "e", TWILIO_AUTH_TOKEN: "tw", SARVAM_API_KEY: "", PUBLIC_URL: "https://bv.test", SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtpPort), SMTP_USER: "u", SMTP_PASSWORD: "right", EMAIL_FROM: "hello@bv.test" };
   // A call with a recording, and an invoice, for each of two customers.
   const rec = await import("../src/lib/recordings"), bill = await import("../src/lib/billing");
-  run("INSERT INTO plans (name, price, minutes, extra, agents) VALUES ('Test', 100000, 100, 100, 9)");
-  const [ownRec, foreignRec] = [1, 2].map((a) => { const id = one<{ id: number }>("SELECT id FROM calls WHERE agent_id = ? ORDER BY id DESC", a)!.id; rec.storeRecording(id, "wav", Buffer.from("RIFFsecret-sound")); return id; });
-  for (const b of [clinic, homes]) bill.choosePlan(b, 1, false);
-  const [ownBill, foreignBill] = [clinic, homes].map((b) => bill.listInvoices(b)[0].id);
+  await run("INSERT INTO plans (name, price, minutes, extra, agents) VALUES ('Test', 100000, 100, 100, 9)");
+  const ownRec = (await one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 1 ORDER BY id DESC"))!.id;
+  const foreignRec = (await one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 2 ORDER BY id DESC"))!.id;
+  await rec.storeRecording(ownRec, "wav", Buffer.from("RIFFsecret-sound"));
+  await rec.storeRecording(foreignRec, "wav", Buffer.from("RIFFsecret-sound"));
+  for (const b of [clinic, homes]) await bill.choosePlan(b, 1, false);
+  const ownBill = (await bill.listInvoices(clinic))[0].id, foreignBill = (await bill.listInvoices(homes))[0].id;
   const srv = spawn(process.execPath, ["--import", "tsx", "server.ts", "start"], { env, stdio: "ignore" });
   try {
     for (let i = 0; i < 60; i++) { try { await fetch(U + "/login"); break; } catch { await new Promise((r) => setTimeout(r, 250)); } }
@@ -41,10 +47,10 @@ async function main() {
     ok((await post("/api/call", { agentId: 1 })).status === 401, "signed out call");
     ok((await get("/setup")).headers.get("location") === "/login", "setup is closed once an owner exists");
 
-    const code = one<{ c: string }>("SELECT login_code c FROM brands WHERE id = ?", clinic)!.c;
+    const code = (await one<{ c: string }>("SELECT login_code c FROM brands WHERE id = ?", clinic))!.c;
     ok(/^[0-9a-f]{12}$/.test(code) && (await (await get(`/login?for=${code}`)).text()).includes("Aarogya"), "branded sign-in page");
     ok(!(await (await get(`/login?for=${clinic}`)).text()).includes("Aarogya"), "customer numbers do not reveal customers");
-    const own = one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 1")!.id, foreign = one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 2")!.id;
+    const own = (await one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 1"))!.id, foreign = (await one<{ id: number }>("SELECT id FROM calls WHERE agent_id = 2"))!.id;
     const expect = async (c: string, p: string, s: number, m: string) => { const r = await get(p, c); ok(r.status === s, `${m} ${p}: got ${r.status}, wanted ${s}`); };
     for (const p of pages) await expect(who.owner, p, 200, "owner");
     for (const p of ["/", "/talk", "/agents", "/agents/1", `/calls/${own}`, `/branding/${clinic}`, "/team", "/api/leads", "/connections", "/billing", `/billing/${ownBill}`, `/api/calls/${ownRec}/recording`]) await expect(who.manager.cookie, p, 200, "manager");
@@ -75,36 +81,42 @@ async function main() {
     // Server actions, called directly with ids the screens would never offer.
     const manifest = JSON.parse(fs.readFileSync(".next/server/server-reference-manifest.json", "utf8")).node as Record<string, { exportedName: string }>;
     const ids = Object.fromEntries(Object.entries(manifest).map(([id, v]) => [v.exportedName, id]));
-    const act = (name: string, args: unknown[], cookie: string, fields: Record<string, string> = { name: "Hacked", plan: "1", price: "1", minutes: "1", agents: "1", address: "x", reference: "x", token: "x", url: "https://example.com" }) => { assert.ok(ids[name], `no action ${name}`); 
-      // How React sends a form: the arguments as field 0, and the form's own fields prefixed with their part number.
+    const act = (name: string, args: unknown[], cookie: string, fields: Record<string, string> = { name: "Hacked", plan: "1", price: "1", minutes: "1", agents: "1", address: "x", reference: "x", token: "x", url: "https://example.com" }) => { assert.ok(ids[name], `no action ${name}`);
       if (args.at(-1) === "$K1") { const f = new FormData(); for (const [k, v] of Object.entries(fields)) f.set(`_1_${k}`, v); f.set("0", JSON.stringify(args)); return fetch(U + "/account", { method: "POST", redirect: "manual", headers: { cookie, origin: U, "next-action": ids[name], accept: "text/x-component" }, body: f }); }
       return fetch(U + "/account", { method: "POST", redirect: "manual", headers: { cookie, origin: U, "next-action": ids[name], "content-type": "text/plain;charset=UTF-8", accept: "text/x-component" }, body: JSON.stringify(args) }); };
-    const snap = () => JSON.stringify([...["agents", "knowledge", "leads", "appointments", "brands", "messages"].map((t) => all(`SELECT * FROM ${t}`)), all("SELECT id, name, email, role, brand_id, password FROM users"), all("SELECT * FROM login_links"), all("SELECT COUNT(*) FROM calls WHERE sample = 1"), ...["plans", "subscriptions", "invoices", "links", "settings", "emails"].map((t) => all(`SELECT * FROM ${t}`)), all("SELECT id, status, taken_by, recording FROM calls"), all("SELECT COUNT(*) FROM turns")]);
-    const appt = one<{ id: number }>("SELECT id FROM appointments WHERE agent_id = 1 AND status = 'booked'")!.id, lead = one<{ id: number }>("SELECT id FROM leads WHERE agent_id = 1")!.id, know = one<{ id: number }>("SELECT id FROM knowledge WHERE agent_id = 1")!.id;
-    const cfg = { ...getAgent(1)!.draft, agentName: "Hacked", phoneNumber: "+15550001111" };
+    const snap = async () => JSON.stringify([
+      ...(await Promise.all(["agents", "knowledge", "leads", "appointments", "brands", "messages"].map((t) => all(`SELECT * FROM ${t}`)))),
+      await all("SELECT id, name, email, role, brand_id, password FROM users"),
+      await all("SELECT * FROM login_links"),
+      await all("SELECT COUNT(*) FROM calls WHERE sample = 1"),
+      ...(await Promise.all(["plans", "subscriptions", "invoices", "links", "settings", "emails"].map((t) => all(`SELECT * FROM ${t}`)))),
+      await all("SELECT id, status, taken_by, recording FROM calls"),
+      await all("SELECT COUNT(*) FROM turns"),
+    ]);
+    const appt = (await one<{ id: number }>("SELECT id FROM appointments WHERE agent_id = 1 AND status = 'booked'"))!.id, lead = (await one<{ id: number }>("SELECT id FROM leads WHERE agent_id = 1"))!.id, know = (await one<{ id: number }>("SELECT id FROM knowledge WHERE agent_id = 1"))!.id;
+    const cfg = { ...(await getAgent(1))!.draft, agentName: "Hacked", phoneNumber: "+15550001111" };
     const attacks: [string, unknown[], string[]][] = [
       ["setLeadStatus", [lead, "lost"], ["", who.rival.cookie]], ["cancelAppointment", [appt], ["", who.rival.cookie]],
       ["deleteKnowledge", [know], ["", who.rival.cookie, who.staff.cookie]], ["saveAgent", [1, cfg, true], ["", who.rival.cookie, who.staff.cookie]], ["restoreVersion", [1, 1], ["", who.rival.cookie, who.staff.cookie]],
       ["clearSamples", [], ["", who.manager.cookie, who.staff.cookie]], ["deleteBrand", [homes], ["", who.manager.cookie, who.staff.cookie]],
       ["personLink", [owner.id], ["", who.manager.cookie, who.staff.cookie]], ["personLink", [who.manager.id], [who.rival.cookie, who.staff.cookie]],
-      ["removePerson", [owner.id], ["", who.manager.cookie]], ["removePerson", [who.manager.id], ["", who.rival.cookie, who.staff.cookie]],
+      ["removePerson", [owner.id], ["", who.manager.cookie]], ["removePerson", [who.manager.id], [who.rival.cookie, who.staff.cookie]],
     ];
-    // Forms reach these actions as FormData, which the server would only read after the guard; a plain object is enough to test the guard.
     const all4 = ["", who.rival.cookie, who.manager.cookie, who.staff.cookie], notManager = ["", who.rival.cookie, who.staff.cookie], form = "$K1";
     attacks.push(...(["take", "back", "say", "phone"].map((k) => ["liveAction", [live.callId, k, "hi"], ["", who.rival.cookie]]) as typeof attacks),
       ["deleteRecording", [ownRec], notManager], ["disconnect", [clinic, "hubspot"], notManager], ["retrySync", [clinic, "hubspot"], notManager], ["archivePlan", [1], all4], ["setAutoInvoices", [true], all4], ["resendEmail", [1], all4], ["endPlan", [clinic, true], all4], ["payInvoice", [ownBill, null], notManager]);
     for (const [n, args, cs] of [["savePlan", [1, null], all4], ["setPlan", [clinic, null], all4], ["emailInvoice", [ownBill, null], all4], ["sendTestEmail", [null], all4], ["saveSeller", [null], all4], ["settleInvoice", [ownBill, "paid", null], all4], ["saveBuyer", [clinic, null], notManager], ["saveCalendars", [clinic, null], notManager], ["saveHubspot", [clinic, null], notManager], ["saveWebhook", [clinic, null], notManager]] as [string, unknown[], string[]][]) attacks.push([n, [...args, form], cs]);
-    run("INSERT INTO links (brand_id, kind, data) VALUES (?, 'hubspot', 'x')", clinic);
-    const before = snap();
-    for (const [n, args, cs] of attacks) for (const c of cs) { await act(n, args, c); ok(snap() === before, `${n} changed data for someone without access`); }
+    await run("INSERT INTO links (brand_id, kind, data) VALUES (?, 'hubspot', 'x')", clinic);
+    const before = await snap();
+    for (const [n, args, cs] of attacks) for (const c of cs) { await act(n, args, c); ok((await snap()) === before, `${n} changed data for someone without access`); }
     const w = await act("openWorkspace", [homes], who.manager.cookie); ok(!(w.headers.get("set-cookie") ?? "").includes("workspace="), "manager switches customer");
 
     // The same calls must work for the right person, or the checks above would prove nothing.
-    await act("setLeadStatus", [lead, "lost"], who.staff.cookie); ok(one<{ status: string }>("SELECT status FROM leads WHERE id = ?", lead)!.status === "lost", "staff updates own lead");
-    await act("saveAgent", [1, { ...cfg, agentName: "Asha Two" }, false], who.manager.cookie); ok(getAgent(1)!.draft.agentName === "Asha Two" && getAgent(1)!.draft.phoneNumber === "", "manager edits, but cannot change the phone number");
-    await act("savePlan", [0, null, "$K1"], who.owner, { name: "Gold", price: "4,999.50", minutes: "500", extra: "3", agents: "2" }); ok(one<{ price: number }>("SELECT price FROM plans WHERE name = 'Gold'")?.price === 499950, "owner adds a plan");
-    await act("saveBuyer", [clinic, null, "$K1"], who.manager.cookie, { name: "Clinic Pvt Ltd" }); ok(bill.buyer(clinic).name === "Clinic Pvt Ltd", "manager saves billing details");
-    await act("settleInvoice", [ownBill, "paid", null, "$K1"], who.owner, { reference: "UTR9" }); ok(bill.getInvoice(ownBill)!.status === "paid", "owner marks an invoice paid");
+    await act("setLeadStatus", [lead, "lost"], who.staff.cookie); ok((await one<{ status: string }>("SELECT status FROM leads WHERE id = ?", lead))!.status === "lost", "staff updates own lead");
+    await act("saveAgent", [1, { ...cfg, agentName: "Asha Two" }, false], who.manager.cookie); ok((await getAgent(1))!.draft.agentName === "Asha Two" && (await getAgent(1))!.draft.phoneNumber === "", "manager edits, but cannot change the phone number");
+    await act("savePlan", [0, null, "$K1"], who.owner, { name: "Gold", price: "4,999.50", minutes: "500", extra: "3", agents: "2" }); ok((await one<{ price: number }>("SELECT price FROM plans WHERE name = 'Gold'"))?.price === 499950, "owner adds a plan");
+    await act("saveBuyer", [clinic, null, "$K1"], who.manager.cookie, { name: "Clinic Pvt Ltd" }); ok((await bill.buyer(clinic)).name === "Clinic Pvt Ltd", "manager saves billing details");
+    await act("settleInvoice", [ownBill, "paid", null, "$K1"], who.owner, { reference: "UTR9" }); ok((await bill.getInvoice(ownBill))!.status === "paid", "owner marks an invoice paid");
     await act("liveAction", [live.callId, "take"], who.staff.cookie); await act("liveAction", [live.callId, "say", "This is Sam"], who.staff.cookie); const news = await (await get(`/api/call/${live.callId}`, who.staff.cookie)).json(); ok(news.taken && news.staff[0].text === "This is Sam", "staff take over a call and speak");
     await act("deleteRecording", [ownRec], who.manager.cookie); ok((await get(`/api/calls/${ownRec}/recording`, who.manager.cookie)).status === 404, "manager deletes a recording");
     const over = await new Promise<number>((r) => { const w = new WebSocket(`ws://127.0.0.1:${PORT}/voice/exotel`); w.on("unexpected-response", (_, x) => r(x.statusCode!)); w.on("open", () => r(200)); w.on("error", () => {}); }); ok(over === 403, "phone line without a key");
@@ -114,16 +126,16 @@ async function main() {
     const [a1, a2] = [await forgot("nobody@x.test"), await forgot(`manager${clinic}@x.test`)]; const msg = (t: string) => t.match(/"message":"[^"]+"/)?.[0]; ok(msg(a1) && msg(a1) === msg(a2), "the answer doesn't reveal who has an account");
     ok(await mailed(1) === 1 && smtp.mails[0].to === `manager${clinic}@x.test`, "reset email sent to the account only"); const link = smtp.mails[0].text.match(/https:\/\/bv\.test(\/welcome\/[\w-]+)/)![1]; ok((await (await get(link)).text()).includes("Choose a password for"), "the emailed link opens");
     const inv = await (await act("addPerson", [null, "$K1"], who.manager.cookie, { name: "New", email: "new@x.test", role: "staff" })).text(); ok(inv.includes('"emailed":"new@x.test"') && await mailed(2) === 2 && smtp.mails[1].text.includes("invited to Aarogya"), "invite emailed"); ok((await get("/forgot")).status === 200, "forgot page");
-    run("UPDATE brands SET billing = ? WHERE id = ?", JSON.stringify({ email: "pay@cust.test" }), clinic); await act("emailInvoice", [ownBill, null], who.owner); ok(await mailed(3) === 3 && smtp.mails[2].to === "pay@cust.test", "owner emails an invoice");
+    await run("UPDATE brands SET billing = ? WHERE id = ?", JSON.stringify({ email: "pay@cust.test" }), clinic); await act("emailInvoice", [ownBill, null], who.owner); ok(await mailed(3) === 3 && smtp.mails[2].to === "pay@cust.test", "owner emails an invoice");
     // A genuine phone call through the same server that serves the pages.
-    const phone = (await import("../src/lib/calls")).startCall({ agentId: 1, channel: "phone", externalId: "CA1", provider: "twilio", lang: "en" }).callId;
+    const phone = (await (await import("../src/lib/calls")).startCall({ agentId: 1, channel: "phone", externalId: "CA1", provider: "twilio", lang: "en" })).callId;
     const said = await new Promise<string>((r) => { const w = new WebSocket(`ws://127.0.0.1:${PORT}/voice/twilio`, { headers: { "x-twilio-signature": crypto.createHmac("sha1", "tw").update("wss://bv.test/voice/twilio").digest("base64") } });
       w.on("open", () => setTimeout(() => { w.send(JSON.stringify({ type: "setup", callSid: "CA1" })); w.send(JSON.stringify({ type: "prompt", voicePrompt: "What are the consultation fees?", lang: "en-IN", last: true })); }, 800)); w.on("message", (d) => { r(String(d)); w.close(); }); w.on("error", (e) => r(e.message)); w.on("close", () => r("closed")); });
-    ok(JSON.parse(said).type === "text" && one<{ n: number }>("SELECT COUNT(*) n FROM turns WHERE call_id = ?", phone)!.n >= 3, "a signed phone call is answered");
-    await act("removePerson", [who.staff.id], who.manager.cookie); ok(!a.getUser(who.staff.id) && (await get("/calls", who.staff.cookie)).status === 307, "a removed person is out immediately");
+    ok(JSON.parse(said).type === "text" && (await one<{ n: number }>("SELECT COUNT(*) n FROM turns WHERE call_id = ?", phone))!.n >= 3, "a signed phone call is answered");
+    await act("removePerson", [who.staff.id], who.manager.cookie); ok(!(await a.getUser(who.staff.id)) && (await get("/calls", who.staff.cookie)).status === 307, "a removed person is out immediately");
     await act("signOut", [], who.manager.cookie); ok((await get("/", who.manager.cookie)).status === 307, "sign out ends the session on the server");
     const h = await get("/login"); ok(h.headers.get("referrer-policy") === "no-referrer", "referrer policy");
-    void run; console.log(`${checks} access checks passed`); db().close();
+    console.log(`${checks} access checks passed`); (await sqliteHandle()).close();
   } finally { smtp.server.close(); srv.kill(); if (process.platform === "win32" && srv.pid) spawnSync("taskkill", ["/PID", String(srv.pid), "/T", "/F"], { stdio: "ignore" }); }
 }
 main().then(() => 0, (e) => { console.error("FAILED:", e.message); return 1; }).then((c) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* temp folder */ } process.exit(c); });

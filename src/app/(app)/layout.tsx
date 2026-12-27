@@ -14,7 +14,7 @@ export default async function Layout({ children }: { children: ReactNode }) {
   const { brand, user, owner } = await workspace();
   return <html lang="en" data-theme={brand.theme} data-font={brand.font} style={brandVars(brand) as CSSProperties}><body className="lg:grid lg:h-screen lg:grid-cols-[248px_minmax(0,1fr)] lg:overflow-hidden">
     <aside className="flex flex-col gap-5 px-4 pt-4 lg:overflow-y-auto lg:py-5 print:hidden">
-      <Switcher brand={brand} brands={owner ? listBrands() : null} />
+      <Switcher brand={brand} brands={owner ? await listBrands() : null} />
       <div className="hidden lg:block"><Nav role={user.role} /></div>
       <div className="mt-auto hidden lg:block"><div className="mb-4 px-3 text-[13px] text-mute">{brand.support && <p className="break-words">Need help? {brand.support}</p>}{!brand.main && !!brand.powered && <p>Powered by BeeVoice</p>}</div><Me name={user.name} role={user.role} /></div>
     </aside>

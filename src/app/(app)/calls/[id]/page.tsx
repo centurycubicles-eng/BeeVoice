@@ -13,8 +13,8 @@ import { Line } from "./line";
 import { LiveCall } from "./live";
 export const metadata = { title: "Call" };
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const c = getCall(Number((await params).id)), w = await workspace(); if (!c || !w.owns(c.agent_id)) notFound();
-  const agent = getAgent(c.agent_id)!, turns = getTurns(c.id), cfg: AgentConfig = { ...agent.draft, ...JSON.parse(c.config || "{}") }, stored = isStored(c.recording);
+  const c = await getCall(Number((await params).id)), w = await workspace(); if (!c || !(await w.owns(c.agent_id))) notFound();
+  const agent = (await getAgent(c.agent_id))!, turns = await getTurns(c.id), cfg: AgentConfig = { ...agent.draft, ...JSON.parse(c.config || "{}") }, stored = isStored(c.recording);
   const facts = [["Phone", c.caller_phone || "Not given"], ["Answered by", agent.name], ["Language", langLabel(c.language)], ["Length", c.status === "live" ? "Live" : duration(c.duration)], ["Mood", c.sentiment[0].toUpperCase() + c.sentiment.slice(1)], ["Came in by", c.channel === "phone" ? { exotel: "Phone, Exotel", knowlarity: "Phone, Knowlarity" }[c.provider] ?? "Phone, Twilio" : "Browser test"]];
   return <><p className="mb-2"><Link className="link" href="/calls">Back to calls</Link></p><Head title={c.caller_name || c.caller_phone || "Browser test"} note={`${stamp(c.started_at)}${c.sample ? ". Fictional sample call." : ""}`}><Tag tone={c.outcome}>{outcomeLabel(c.outcome)}</Tag></Head>
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_330px]"><div className="min-w-0 space-y-3">{c.recording && <section className="sheet flex flex-wrap items-center gap-x-5 gap-y-3 p-5"><h2>Recording</h2>

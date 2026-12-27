@@ -1,14 +1,14 @@
-import { all, db, iso, one, run } from "./db";
+import { all, isUniqueError, iso, one, run, tx } from "./db";
 import { onAppointment } from "./sync";
 import type { AgentConfig, Appointment } from "./types";
 import { addDays, dateLabel, fromMin, istString, time12, today, toMin, weekday } from "./time";
 
-export function slotsFor(agentId: number, c: AgentConfig, resource: string, date: string): string[] {
+export async function slotsFor(agentId: number, c: AgentConfig, resource: string, date: string): Promise<string[]> {
   if (!c.openDays.includes(weekday(date)) || c.holidays.includes(date) || date < today()) return [];
-  const taken = new Set(all<{ starts_at: string }>(
-    "SELECT starts_at FROM appointments WHERE agent_id = ? AND resource = ? AND status = 'booked' AND starts_at LIKE ?", agentId, resource, date + "%").map((r) => r.starts_at));
+  const taken = new Set((await all<{ starts_at: string }>(
+    "SELECT starts_at FROM appointments WHERE agent_id = ? AND resource = ? AND status = 'booked' AND starts_at LIKE ?", agentId, resource, date + "%")).map((r) => r.starts_at));
   // Times marked busy in a connected Google Calendar.
-  const busy = all<{ s: string; e: string }>("SELECT starts_at s, ends_at e FROM busy WHERE agent_id = ? AND resource = ? AND starts_at < ? AND ends_at > ?", agentId, resource, `${date} 24:00`, `${date} 00:00`);
+  const busy = await all<{ s: string; e: string }>("SELECT starts_at s, ends_at e FROM busy WHERE agent_id = ? AND resource = ? AND starts_at < ? AND ends_at > ?", agentId, resource, `${date} 24:00`, `${date} 00:00`);
   const nowStr = istString(), out: string[] = [];
   const step = Math.max(5, c.slotMinutes);
   for (let m = toMin(c.openTime); m + step <= toMin(c.closeTime); m += step) {
@@ -19,8 +19,8 @@ export function slotsFor(agentId: number, c: AgentConfig, resource: string, date
   return out;
 }
 
-export function nextOpenDay(agentId: number, c: AgentConfig, resource: string, from: string): string | null {
-  for (let i = 0; i < 30; i++) { const d = addDays(from, i); if (slotsFor(agentId, c, resource, d).length) return d; }
+export async function nextOpenDay(agentId: number, c: AgentConfig, resource: string, from: string): Promise<string | null> {
+  for (let i = 0; i < 30; i++) { const d = addDays(from, i); if ((await slotsFor(agentId, c, resource, d)).length) return d; }
   return null;
 }
 
@@ -34,33 +34,33 @@ export function suggest(slots: string[], near?: string | null, part?: "am" | "pm
 }
 
 export type BookInput = { agentId: number; callId: number | null; resource: string; date: string; time: string; name: string; phone: string; replaceId?: number };
-export function book(c: AgentConfig, b: BookInput): { ok: true; id: number } | { ok: false; error: string } {
+export async function book(c: AgentConfig, b: BookInput): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
   try {
-    const r = db().transaction(() => {
+    const r = await tx(async () => {
       if (!c.resources.some((r) => r.name === b.resource)) return { ok: false as const, error: "Unknown resource" };
-      if (!slotsFor(b.agentId, c, b.resource, b.date).includes(b.time)) return { ok: false as const, error: "That slot is not available" };
-      if (b.replaceId) run("UPDATE appointments SET status = 'cancelled' WHERE id = ? AND agent_id = ?", b.replaceId, b.agentId);
-      const r = run("INSERT INTO appointments (agent_id, call_id, name, phone, resource, starts_at, created_at) VALUES (?,?,?,?,?,?,?)",
+      if (!(await slotsFor(b.agentId, c, b.resource, b.date)).includes(b.time)) return { ok: false as const, error: "That slot is not available" };
+      if (b.replaceId) await run("UPDATE appointments SET status = 'cancelled' WHERE id = ? AND agent_id = ?", b.replaceId, b.agentId);
+      const res = await run("INSERT INTO appointments (agent_id, call_id, name, phone, resource, starts_at, created_at) VALUES (?,?,?,?,?,?,?)",
         b.agentId, b.callId, b.name, b.phone, b.resource, `${b.date} ${b.time}`, iso());
-      return { ok: true as const, id: Number(r.lastInsertRowid) };
-    }).immediate();
-    if (r.ok) { onAppointment(r.id); if (b.replaceId) onAppointment(b.replaceId); }
+      return { ok: true as const, id: res.lastInsertRowid };
+    });
+    if (r.ok) { await onAppointment(r.id); if (b.replaceId) await onAppointment(b.replaceId); }
     return r;
   } catch (e) {
-    if ((e as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") return { ok: false, error: "That slot was just taken" };
+    if (isUniqueError(e)) return { ok: false, error: "That slot was just taken" };
     throw e;
   }
 }
 
 /** Needs both phone and first name, so a caller cannot look up someone else's visit with a number alone. */
-export function findBooking(agentId: number, phone: string, name: string) {
+export async function findBooking(agentId: number, phone: string, name: string) {
   const first = name.trim().split(/\s+/)[0].toLowerCase();
-  return all<Appointment>("SELECT * FROM appointments WHERE agent_id = ? AND phone = ? AND status = 'booked' AND starts_at > ? ORDER BY starts_at", agentId, phone, istString())
+  return (await all<Appointment>("SELECT * FROM appointments WHERE agent_id = ? AND phone = ? AND status = 'booked' AND starts_at > ? ORDER BY starts_at", agentId, phone, istString()))
     .find((a) => a.name.toLowerCase().split(/\s+/).includes(first));
 }
-export function cancelBooking(id: number) {
-  const ok = run("UPDATE appointments SET status = 'cancelled' WHERE id = ? AND status = 'booked'", id).changes > 0;
-  if (ok) onAppointment(id);
+export async function cancelBooking(id: number) {
+  const ok = (await run("UPDATE appointments SET status = 'cancelled' WHERE id = ? AND status = 'booked'", id)).changes > 0;
+  if (ok) await onAppointment(id);
   return ok;
 }
 

@@ -13,9 +13,9 @@ import { Print } from "../print";
 export const metadata = { title: "Invoice" };
 const Who = ({ title, p }: { title: string; p: Party }) => <div><h2 className="text-[15px] text-mute">{title}</h2><p className="mt-1 font-semibold">{p.name || "BeeVoice AI"}</p>{p.address && <p className="whitespace-pre-line">{p.address}</p>}{p.state && <p>{p.state}</p>}{p.gstin && <p>GSTIN {p.gstin}</p>}{p.email && <p>{p.email}</p>}</div>;
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const w = await workspace("manager"), v = getInvoice(Number((await params).id));
+  const w = await workspace("manager"), v = await getInvoice(Number((await params).id));
   if (!v || !canSee(w.user, v.brand_id) || (!w.all && v.brand_id !== w.brand.id)) notFound();
-  const to = billingEmail(v), sent = recentFor(v.id);
+  const to = await billingEmail(v), sent = await recentFor(v.id);
   const row = (k: string, n: number, bold = false) => <tr key={k}><td colSpan={3} className={`text-right ${bold ? "font-semibold" : ""}`}>{k}</td><td className={`text-right tabular-nums ${bold ? "font-semibold" : ""}`}>{rupees(n)}</td></tr>;
   return <><p className="mb-3 print:hidden"><Link className="link" href="/billing">Back to billing</Link></p>
     <div className="mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden"><div className="flex items-center gap-3"><h1 className="text-[30px]">Invoice {v.number}</h1><Tag tone={v.status}>{v.status === "due" ? "Due" : v.status === "paid" ? "Paid" : "Cancelled"}</Tag></div>

@@ -25,7 +25,7 @@ export class Conversation implements LiveLine {
   }
   private async silence() {
     if (this.over || this.busy) return;
-    if (isTaken(this.callId)) return this.wait();
+    if (await isTaken(this.callId)) return this.wait();
     if (++this.quiet > 2) { const text = phrase(this.lang, "bye"); await endCall(this.callId); return this.close("completed", { text, lang: this.lang }); }
     const text = phrase(this.lang, "silent");
     this.voice.speak(text, this.lang, true); this.await(text);
@@ -34,7 +34,7 @@ export class Conversation implements LiveLine {
   interrupt(heard?: string) {
     clearTimeout(this.timer);
     const said = this.voice.stop() ?? heard;
-    if (said !== undefined && !this.busy) cutShort(this.callId, said);
+    if (said !== undefined && !this.busy) void cutShort(this.callId, said);
   }
   async hear(text: string, heardLang?: string) {
     if (this.over || !text.trim()) return;
@@ -49,14 +49,14 @@ export class Conversation implements LiveLine {
           if (this.over || (!started && this.turn !== turn)) return;
           started = true; this.voice.speak(piece, lang, false);
         } }).catch((e: Error) => { console.error("Live call:", e.message); return null; });
-        if (!r) { if (getCall(this.callId)?.status !== "live") this.close("completed"); break; }
+        if (!r) { if ((await getCall(this.callId))?.status !== "live") this.close("completed"); break; }
         if (r.lang !== this.lang) { this.lang = r.lang; this.voice.listenIn(r.lang); }
         if (r.held) continue;
         if (r.ended) { if (started) this.voice.speak("", r.lang, true); this.close(r.ended, started ? undefined : { text: r.text, lang: r.lang }); break; }
         this.voice.speak(started ? "" : r.text, r.lang, true);
         this.await(r.text);
       }
-    } finally { this.busy = false; if (!this.over && isTaken(this.callId)) this.wait(); }
+    } finally { this.busy = false; if (!this.over && (await isTaken(this.callId))) this.wait(); }
   }
   staff(text: string, lang: Lang) { this.voice.stop(); this.voice.speak(text, lang, true); this.await(text); }
   hush() { this.voice.stop(); }

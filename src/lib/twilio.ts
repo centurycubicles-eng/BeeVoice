@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import { one, run } from "./db";
 import { languagesOf, speechCode } from "./languages";
+import { baseUrl } from "./secrets";
 import type { AgentConfig, Call, Lang } from "./types";
 
-export const twilioReady = () => !!(process.env.TWILIO_AUTH_TOKEN && process.env.PUBLIC_URL);
-export const twilioUrl = (path: string) => process.env.PUBLIC_URL!.replace(/\/$/, "") + path;
+export const twilioReady = () => !!(process.env.TWILIO_AUTH_TOKEN && (process.env.PUBLIC_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL));
+export const twilioUrl = (path: string) => baseUrl() + path;
 export function twilioSigned(url: string, params: Record<string, string>, signature: string) {
   const want = crypto.createHmac("sha1", process.env.TWILIO_AUTH_TOKEN!).update(url + Object.keys(params).sort().map((k) => k + params[k]).join("")).digest();
   const got = Buffer.from(signature, "base64");
@@ -44,11 +45,11 @@ export const twilioAuth = () => "Basic " + Buffer.from(`${account()}:${process.e
 const rest = (path: string, body: Record<string, string>) => fetch(`https://api.twilio.com/2010-04-01/Accounts/${account()}${path}`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { Authorization: twilioAuth() }, body: new URLSearchParams(body) });
 export async function startTwilioRecording(call: Call) {
   if (!account() || !twilioReady() || !(JSON.parse(call.config) as AgentConfig).record) return;
-  if (!one("UPDATE calls SET recording = 'waiting' WHERE id = ? AND recording = '' RETURNING id", call.id)) return;
+  if (!(await one("UPDATE calls SET recording = 'waiting' WHERE id = ? AND recording = '' RETURNING id", call.id))) return;
   try {
     const r = await rest(`/Calls/${call.external_id}/Recordings.json`, { RecordingChannels: "dual", RecordingStatusCallback: twilioUrl("/api/twilio/recording"), RecordingStatusCallbackEvent: "completed" });
     if (!r.ok) throw new Error(`Twilio answered ${r.status}`);
-  } catch (e) { console.error("Recording did not start:", (e as Error).message); run("UPDATE calls SET recording = 'failed' WHERE id = ?", call.id); }
+  } catch (e) { console.error("Recording did not start:", (e as Error).message); await run("UPDATE calls SET recording = 'failed' WHERE id = ?", call.id); }
 }
 /** The recording stops before staff join, because only the caller has been told about it. */
 export async function stopTwilioRecording(call: Call) {

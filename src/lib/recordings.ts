@@ -1,31 +1,56 @@
 import fs from "node:fs";
 import path from "node:path";
-import { all, one, run } from "./db";
+import { all, isPg, iso, one, run } from "./db";
 import { dataDir } from "./secrets";
 import { now } from "./time";
 import type { AgentConfig } from "./types";
 
+const useDbStorage = () => isPg() || Boolean(process.env.VERCEL);
 const dir = () => { const d = path.join(dataDir(), "recordings"); fs.mkdirSync(d, { recursive: true }); return d; };
 export const recordingPath = (name: string) => path.join(dir(), path.basename(name));
 export const isStored = (r: string) => /^\d+\.(wav|mp3|webm|mp4)$/.test(r);
-export function storeRecording(callId: number, ext: "wav" | "mp3" | "webm" | "mp4", bytes: Buffer) {
+
+export async function storeRecording(callId: number, ext: "wav" | "mp3" | "webm" | "mp4", bytes: Buffer) {
   const name = `${callId}.${ext}`;
-  fs.writeFileSync(recordingPath(name), bytes);
-  run("UPDATE calls SET recording = ? WHERE id = ?", name, callId);
+  if (useDbStorage()) {
+    await run("INSERT INTO recordings (call_id, ext, data, created_at) VALUES (?,?,?,?) ON CONFLICT(call_id) DO UPDATE SET ext = excluded.ext, data = excluded.data", callId, ext, bytes, iso());
+  } else {
+    fs.writeFileSync(recordingPath(name), bytes);
+  }
+  await run("UPDATE calls SET recording = ? WHERE id = ?", name, callId);
 }
-export function removeRecording(callId: number) {
-  const r = one<{ recording: string }>("SELECT recording FROM calls WHERE id = ?", callId)?.recording;
-  if (r && isStored(r)) fs.rmSync(recordingPath(r), { force: true });
-  run("UPDATE calls SET recording = 'removed' WHERE id = ?", callId);
+
+export async function readRecording(callId: number, name: string): Promise<{ bytes: Buffer; size: number } | null> {
+  if (useDbStorage()) {
+    const r = await one<{ data: Buffer }>("SELECT data FROM recordings WHERE call_id = ?", callId);
+    if (!r?.data) return null;
+    const bytes = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
+    return { bytes, size: bytes.length };
+  }
+  const file = recordingPath(name);
+  if (!fs.existsSync(file)) return null;
+  const bytes = fs.readFileSync(file);
+  return { bytes, size: bytes.length };
 }
+
+export async function removeRecording(callId: number) {
+  const r = (await one<{ recording: string }>("SELECT recording FROM calls WHERE id = ?", callId))?.recording;
+  if (useDbStorage()) {
+    await run("DELETE FROM recordings WHERE call_id = ?", callId);
+  } else if (r && isStored(r)) {
+    fs.rmSync(recordingPath(r), { force: true });
+  }
+  await run("UPDATE calls SET recording = 'removed' WHERE id = ?", callId);
+}
+
 let last = 0;
 /** Recordings are kept for the number of days set on each receptionist when the call was made, 90 unless changed. */
-export function deleteOldRecordings(force = false) {
+export async function deleteOldRecordings(force = false) {
   if (!force && Date.now() - last < 3_600_000) return;
   last = Date.now();
-  for (const c of all<{ id: number; config: string; started_at: string }>("SELECT id, config, started_at FROM calls WHERE recording LIKE '%.%'")) {
+  for (const c of await all<{ id: number; config: string; started_at: string }>("SELECT id, config, started_at FROM calls WHERE recording LIKE '%.%'")) {
     const days = (JSON.parse(c.config) as AgentConfig).recordDays || 90;
-    if (+now() - +new Date(c.started_at) > days * 86_400_000) removeRecording(c.id);
+    if (+now() - +new Date(c.started_at) > days * 86_400_000) await removeRecording(c.id);
   }
 }
 
@@ -64,7 +89,8 @@ export class Recorder {
         }
       }
       fs.closeSync(out);
-      if (len) run("UPDATE calls SET recording = ? WHERE id = ?", name, this.callId); else fs.rmSync(recordingPath(name), { force: true });
+      if (len) void run("UPDATE calls SET recording = ? WHERE id = ?", name, this.callId).catch((e) => console.error("Recording save:", (e as Error).message));
+      else fs.rmSync(recordingPath(name), { force: true });
     } finally { this.files.forEach((f) => fs.closeSync(f)); this.names.forEach((n) => fs.rmSync(n, { force: true })); }
   }
 }

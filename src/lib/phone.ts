@@ -14,15 +14,15 @@ export const knowlarityReady = () => !!(sarvamReady() && process.env.KNOWLARITY_
 export type Answered = { call: Call; text: string; lang: Lang; blocked: false | "transferred" | "completed"; again: boolean };
 /** Finds the receptionist for a dialled number and opens the call. Returns null when no receptionist has that number. */
 export async function answerPhone(o: { to: string; from: string; externalId: string; provider: string }): Promise<Answered | null> {
-  const agent = listAgents().find((a) => a.published?.phoneNumber && samePhone(a.published.phoneNumber, o.to));
+  const agent = (await listAgents()).find((a) => a.published?.phoneNumber && samePhone(a.published.phoneNumber, o.to));
   if (!agent) return null;
-  const old = one<Call>("SELECT * FROM calls WHERE external_id = ?", o.externalId);
+  const old = await one<Call>("SELECT * FROM calls WHERE external_id = ?", o.externalId);
   if (old) return { call: old, text: "", lang: old.language, blocked: false, again: true };
   const from = o.from.replace(/[^\d+]/g, ""), local = from.replace(/^(?:\+?91|0)(?=[6-9]\d{9}$)/, ""), phone = /^[6-9]\d{9}$/.test(local) ? "+91" + local : /^\+\d{8,15}$/.test(from) ? from : "";
-  const c = startCall({ agentId: agent.id, channel: "phone", externalId: o.externalId, provider: o.provider, phone }), row = () => one<Call>("SELECT * FROM calls WHERE id = ?", c.callId)!;
-  if (mayAnswer(agent.brand_id)) return { call: row(), text: c.text, lang: c.lang, blocked: false, again: false };
-  const how = new Desk(c.callId, agent.id, c.cfg).transfer("Monthly minutes are used up") ? "transferred" : "completed";
+  const c = await startCall({ agentId: agent.id, channel: "phone", externalId: o.externalId, provider: o.provider, phone }), row = async () => (await one<Call>("SELECT * FROM calls WHERE id = ?", c.callId))!;
+  if (await mayAnswer(agent.brand_id)) return { call: await row(), text: c.text, lang: c.lang, blocked: false, again: false };
+  const how = (await new Desk(c.callId, agent.id, c.cfg).transfer("Monthly minutes are used up")) ? "transferred" : "completed";
   await endCall(c.callId, how);
   const l = firstLanguage(c.cfg);
-  return { call: row(), text: how === "transferred" ? phrase(l, "connect") : l === "hi" || l === "hing" ? "अभी कॉल नहीं ली जा सकती। कृपया बाद में कॉल करें।" : "Sorry, we can't take this call right now. Please try again later.", lang: how === "transferred" || l === "hi" || l === "hing" ? l : "en", blocked: how, again: false };
+  return { call: await row(), text: how === "transferred" ? phrase(l, "connect") : l === "hi" || l === "hing" ? "अभी कॉल नहीं ली जा सकती। कृपया बाद में कॉल करें।" : "Sorry, we can't take this call right now. Please try again later.", lang: how === "transferred" || l === "hi" || l === "hing" ? l : "en", blocked: how, again: false };
 }

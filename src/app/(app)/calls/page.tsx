@@ -11,7 +11,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ o
   await closeStaleCalls();
   const w = await workspace();
   const { outcome = "", q = "" } = await searchParams, like = `%${q.trim().replace(/[\\%_]/g, "\\$&")}%`;
-  const rows = all<Call & { agent: string }>(`SELECT c.*, a.name agent FROM calls c JOIN agents a ON a.id = c.agent_id WHERE ${w.inScope("c.agent_id")} AND (? = '' OR c.outcome = ?)
+  const rows = await all<Call & { agent: string }>(`SELECT c.*, a.name agent FROM calls c JOIN agents a ON a.id = c.agent_id WHERE ${w.inScope("c.agent_id")} AND (? = '' OR c.outcome = ?)
     AND (? = '' OR c.caller_name LIKE ? ESCAPE '\\' OR c.caller_phone LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM turns t WHERE t.call_id = c.id AND t.text LIKE ? ESCAPE '\\')) ORDER BY c.started_at DESC LIMIT 200`, outcome, outcome, q.trim(), like, like, like);
   return <><Head title="Calls" note="Every conversation, searchable word by word. Shows the latest 200." /><Refresh every={8} />
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><Pick base="/calls" param="outcome" value={outcome} others={q ? `q=${encodeURIComponent(q)}` : ""} options={[["", "All"], ["booked", "Booked"], ["lead", "Leads"], ["answered", "Answered"], ["transferred", "Transferred"], ["enquiry", "Enquiry"]]} />

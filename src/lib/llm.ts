@@ -75,7 +75,7 @@ State business facts only from search_knowledge. If it has no answer, say so and
 Repeat the booking details and get a clear yes before calling book or cancel_booking. Never say something is booked, cancelled, saved or transferred unless the tool returned ok.
 Never claim to be human.
 Business instructions: ${c.instructions}`;
-  const history = all<Turn>("SELECT * FROM turns WHERE call_id = ? AND role != 'action' ORDER BY id", desk.callId).slice(-30);
+  const history = (await all<Turn>("SELECT * FROM turns WHERE call_id = ? AND role != 'action' ORDER BY id", desk.callId)).slice(-30);
   const messages: Msg[] = [{ role: "system", content: system }, ...history.map((t) => ({ role: t.role === "caller" ? "user" : "assistant", content: t.role === "staff" ? `(A staff member said:) ${t.text}` : t.text }))];
   const deadline = Date.now() + 11_000; // Twilio gives up on a webhook after 15 seconds
   let said = "", m0 = false; // words already spoken before looking something up
@@ -86,33 +86,33 @@ Business instructions: ${c.instructions}`;
     messages.push(m);
     for (const t of m.tool_calls) {
       let out: unknown;
-      try { out = callTool(desk, t.function.name, JSON.parse(t.function.arguments || "{}")); } catch (e) { out = { ok: false, error: (e as Error).message }; }
+      try { out = await callTool(desk, t.function.name, JSON.parse(t.function.arguments || "{}")); } catch (e) { out = { ok: false, error: (e as Error).message }; }
       messages.push({ role: "tool", tool_call_id: t.id, content: JSON.stringify(out) });
     }
   }
   throw new Error("AI provider used too many steps");
 }
 
-function callTool(desk: Desk, name: string, a: Record<string, string>): unknown {
+async function callTool(desk: Desk, name: string, a: Record<string, string>): Promise<unknown> {
   const phone = a.phone !== undefined ? parsePhone(a.phone) : null;
   if (a.phone !== undefined && !phone) return { ok: false, error: "Phone number is not valid. Ask again." };
   switch (name) {
     case "search_knowledge": {
-      const hits = searchKnowledge(desk.agentId, a.query);
-      if (hits[0]) desk.answered(hits[0].title);
+      const hits = await searchKnowledge(desk.agentId, a.query);
+      if (hits[0]) await desk.answered(hits[0].title);
       return { ok: true, results: hits.map((h) => h.answer) };
     }
     case "find_slots": {
-      const s = slotsFor(desk.agentId, desk.cfg, a.resource, a.date);
+      const s = await slotsFor(desk.agentId, desk.cfg, a.resource, a.date);
       return { ok: true, open: s, suggested: suggest(s) };
     }
     case "book": return a.name?.trim() ? desk.book({ resource: a.resource, date: a.date, time: a.time, name: a.name.trim(), phone: phone! }) : { ok: false, error: "Name is missing" };
     case "cancel_booking": {
-      const b = findBooking(desk.agentId, phone!, a.name);
-      return b ? { ok: desk.cancel(b.id) } : { ok: false, error: "No upcoming booking matches that name and phone" };
+      const b = await findBooking(desk.agentId, phone!, a.name);
+      return b ? { ok: await desk.cancel(b.id) } : { ok: false, error: "No upcoming booking matches that name and phone" };
     }
-    case "save_lead": desk.saveLead({ name: a.name, phone: phone!, requirement: a.requirement, score: (["hot", "warm", "cold"] as const).find((s) => s === a.score) ?? "warm" }); return { ok: true };
-    case "transfer_to_human": return desk.transfer(a.reason) ? { ok: true } : { ok: false, error: "No staff number is set. Offer a call back." };
+    case "save_lead": await desk.saveLead({ name: a.name, phone: phone!, requirement: a.requirement, score: (["hot", "warm", "cold"] as const).find((s) => s === a.score) ?? "warm" }); return { ok: true };
+    case "transfer_to_human": return (await desk.transfer(a.reason)) ? { ok: true } : { ok: false, error: "No staff number is set. Offer a call back." };
     case "end_call": desk.hangup(); return { ok: true };
     default: return { ok: false, error: "Unknown tool" };
   }

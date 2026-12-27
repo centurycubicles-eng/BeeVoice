@@ -10,7 +10,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
   const w = await workspace();
   const { show = "" } = await searchParams, t = istString();
   const where = show === "past" ? "p.status = 'booked' AND p.starts_at <= ? ORDER BY p.starts_at DESC" : show === "cancelled" ? "p.status = 'cancelled' AND ? != '' ORDER BY p.starts_at DESC" : "p.status = 'booked' AND p.starts_at > ? ORDER BY p.starts_at";
-  const rows = all<Appointment & { agent: string }>(`SELECT p.*, a.draft ->> '$.businessName' agent FROM appointments p JOIN agents a ON a.id = p.agent_id WHERE ${w.inScope("p.agent_id")} AND ${where} LIMIT 300`, t);
+  const rows = (await all<Appointment & { draft: string }>(`SELECT p.*, a.draft FROM appointments p JOIN agents a ON a.id = p.agent_id WHERE ${w.inScope("p.agent_id")} AND ${where} LIMIT 300`, t))
+    .map((r) => ({ ...r, agent: JSON.parse(r.draft).businessName as string }));
   const days = [...new Set(rows.map((r) => r.starts_at.slice(0, 10)))];
   return <><Head title="Appointments" note="Times are in India Standard Time." /><div className="mb-5"><Pick base="/appointments" param="show" value={show} options={[["", "Upcoming"], ["past", "Past"], ["cancelled", "Cancelled"]]} /></div>
     {!rows.length && <div className="sheet"><Empty title="No appointments here">Bookings made on calls appear in this list.</Empty></div>}

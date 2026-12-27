@@ -12,17 +12,26 @@ export default async function Overview() {
   await closeStaleCalls();
   const w = await workspace(), mine = w.inScope("agent_id");
   const from = addDays(today(), -13), since = new Date(from + "T00:00:00+05:30").toISOString();
-  const s = one<Record<string, number>>(`SELECT COUNT(*) calls, SUM(status = 'live') live, SUM(outcome = 'transferred') moved, SUM(outcome = 'booked') booked,
-    SUM(outcome IN ('booked','lead')) won, AVG(CASE WHEN status != 'live' THEN duration END) avg FROM calls WHERE started_at >= ? AND ${mine}`, since)!;
-  const l = one<Record<string, number>>(`SELECT COUNT(*) n, SUM(score IN ('hot','warm')) q FROM leads WHERE created_at >= ? AND ${mine}`, since)!;
-  const perDay = new Map(all<{ d: string; n: number }>(`SELECT date(started_at, '+330 minutes') d, COUNT(*) n FROM calls WHERE started_at >= ? AND ${mine} GROUP BY d`, since).map((r) => [r.d, r.n]));
+  const s = (await one<Record<string, number>>(`SELECT COUNT(*) calls,
+    SUM(CASE WHEN status = 'live' THEN 1 ELSE 0 END) live,
+    SUM(CASE WHEN outcome = 'transferred' THEN 1 ELSE 0 END) moved,
+    SUM(CASE WHEN outcome = 'booked' THEN 1 ELSE 0 END) booked,
+    SUM(CASE WHEN outcome IN ('booked','lead') THEN 1 ELSE 0 END) won,
+    AVG(CASE WHEN status != 'live' THEN duration END) avg
+    FROM calls WHERE started_at >= ? AND ${mine}`, since))!;
+  const l = (await one<Record<string, number>>(`SELECT COUNT(*) n, SUM(CASE WHEN score IN ('hot','warm') THEN 1 ELSE 0 END) q FROM leads WHERE created_at >= ? AND ${mine}`, since))!;
+  const perDay = new Map<string, number>();
+  for (const r of await all<{ started_at: string }>(`SELECT started_at FROM calls WHERE started_at >= ? AND ${mine}`, since)) {
+    const d = istString(new Date(r.started_at)).slice(0, 10);
+    perDay.set(d, (perDay.get(d) ?? 0) + 1);
+  }
   const days = Array.from({ length: 14 }, (_, i) => { const d = addDays(from, i); return { label: shortDate(d).split(", ")[1], n: perDay.get(d) ?? 0 }; });
-  const recent = all<Call & { agent: string }>(`SELECT c.*, a.name agent FROM calls c JOIN agents a ON a.id = c.agent_id WHERE ${mine} ORDER BY c.started_at DESC LIMIT 6`);
-  const watch = all<Call>(`SELECT * FROM calls WHERE (sentiment = 'negative' OR reason LIKE 'Possible emergency%') AND started_at >= ? AND ${mine} ORDER BY started_at DESC LIMIT 4`, since);
-  const next = all<Appointment>(`SELECT * FROM appointments WHERE status = 'booked' AND starts_at > ? AND ${mine} ORDER BY starts_at LIMIT 5`, istString());
+  const recent = await all<Call & { agent: string }>(`SELECT c.*, a.name agent FROM calls c JOIN agents a ON a.id = c.agent_id WHERE ${mine} ORDER BY c.started_at DESC LIMIT 6`);
+  const watch = await all<Call>(`SELECT * FROM calls WHERE (sentiment = 'negative' OR reason LIKE 'Possible emergency%') AND started_at >= ? AND ${mine} ORDER BY started_at DESC LIMIT 4`, since);
+  const next = await all<Appointment>(`SELECT * FROM appointments WHERE status = 'booked' AND starts_at > ? AND ${mine} ORDER BY starts_at LIMIT 5`, istString());
   const pct = (n: number) => (s.calls ? `${Math.round((n / s.calls) * 100)}%` : "0%");
-  const sample = one(`SELECT 1 FROM calls WHERE sample = 1 AND ${mine} LIMIT 1`);
-  const names = listAgents().filter((a) => a.published && (w.all || a.brand_id === w.brand.id)).map((a) => a.published!.agentName);
+  const sample = await one(`SELECT 1 FROM calls WHERE sample = 1 AND ${mine} LIMIT 1`);
+  const names = (await listAgents()).filter((a) => a.published && (w.all || a.brand_id === w.brand.id)).map((a) => a.published!.agentName);
   const who = names.length > 3 ? `${names.length} receptionists are` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are` : names.length ? `${names[0]} is` : "";
   const stats: [string, string, string][] = [["Leads captured", String(l.n), `${l.q ?? 0} qualified`], ["Appointments", String(s.booked ?? 0), "booked on calls"], ["Passed to staff", pct(s.moved ?? 0), `${s.moved ?? 0} calls`], ["Average call", duration(s.avg ?? 0), "minutes"]];
   return <>

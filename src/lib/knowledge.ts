@@ -1,4 +1,4 @@
-import { all, db, iso } from "./db";
+import { all, iso, run, tx } from "./db";
 import { hasDevanagari, words } from "./lang";
 
 // Common caller words in Hindi, Hinglish and English mapped to one term, so an English document can answer a Hindi question.
@@ -27,8 +27,8 @@ export const terms = (s: string) => [...new Set(words(s).filter((w) => !STOP.has
 type Chunk = { id: number; question: string; answer: string; answer_hi: string; title: string };
 export type Hit = { score: number; answer: string; answerHi: string; title: string };
 
-export function searchKnowledge(agentId: number, query: string, limit = 3): Hit[] {
-  const rows = all<Chunk>("SELECT c.id, c.question, c.answer, c.answer_hi, k.title FROM chunks c JOIN knowledge k ON k.id = c.knowledge_id WHERE c.agent_id = ?", agentId);
+export async function searchKnowledge(agentId: number, query: string, limit = 3): Promise<Hit[]> {
+  const rows = await all<Chunk>("SELECT c.id, c.question, c.answer, c.answer_hi, k.title FROM chunks c JOIN knowledge k ON k.id = c.knowledge_id WHERE c.agent_id = ?", agentId);
   const q = terms(query);
   if (!rows.length || !q.length) return [];
   const docs = rows.map((r) => ({ r, q: new Set(terms(r.question)), a: new Set(terms(r.answer)) }));
@@ -60,19 +60,20 @@ export function splitText(text: string, size = 600): string[] {
   return out;
 }
 
-export function addFaq(agentId: number, question: string, answer: string, answerHi = "") {
-  db().transaction(() => {
-    const k = db().prepare("INSERT INTO knowledge (agent_id, title, kind, source, created_at) VALUES (?,?,?,?,?)").run(agentId, question, "faq", "", iso());
-    db().prepare("INSERT INTO chunks (knowledge_id, agent_id, question, answer, answer_hi) VALUES (?,?,?,?,?)").run(k.lastInsertRowid, agentId, question, answer, answerHi);
-  })();
+export async function addFaq(agentId: number, question: string, answer: string, answerHi = "") {
+  await tx(async () => {
+    const k = await run("INSERT INTO knowledge (agent_id, title, kind, source, created_at) VALUES (?,?,?,?,?)", agentId, question, "faq", "", iso());
+    await run("INSERT INTO chunks (knowledge_id, agent_id, question, answer, answer_hi) VALUES (?,?,?,?,?)", k.lastInsertRowid, agentId, question, answer, answerHi);
+  });
 }
-export function addDocument(agentId: number, title: string, kind: "file" | "website" | "text", source: string, text: string) {
+export async function addDocument(agentId: number, title: string, kind: "file" | "website" | "text", source: string, text: string) {
   const chunks = splitText(text);
   if (!chunks.length) throw new Error("No readable text was found. Scanned PDFs need to be converted to text first.");
-  db().transaction(() => {
-    const k = db().prepare("INSERT INTO knowledge (agent_id, title, kind, source, created_at) VALUES (?,?,?,?,?)").run(agentId, title, kind, source, iso());
-    const ins = db().prepare("INSERT INTO chunks (knowledge_id, agent_id, answer, answer_hi) VALUES (?,?,?,?)");
-    for (const c of chunks) ins.run(k.lastInsertRowid, agentId, c, hasDevanagari(c) ? c : "");
-  })();
+  await tx(async () => {
+    const k = await run("INSERT INTO knowledge (agent_id, title, kind, source, created_at) VALUES (?,?,?,?,?)", agentId, title, kind, source, iso());
+    for (const c of chunks) {
+      await run("INSERT INTO chunks (knowledge_id, agent_id, answer, answer_hi) VALUES (?,?,?,?)", k.lastInsertRowid, agentId, c, hasDevanagari(c) ? c : "");
+    }
+  });
   return chunks.length;
 }

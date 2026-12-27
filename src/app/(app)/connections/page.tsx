@@ -11,9 +11,9 @@ export const metadata = { title: "Connections" };
 export default async function Page({ searchParams }: { searchParams: Promise<{ google?: string }> }) {
   const w = await workspace("manager"), { google } = await searchParams;
   if (w.all) return <><Head title="Connections" note="Each customer connects their own calendar and CRM." /><div className="sheet"><Empty title="Choose a customer">Pick a customer from the menu at the top left to see or change their connections.</Empty></div></>;
-  const b = w.brand.id, links = getLinks(b), g = linkData(b, "google"), hook = linkData(b, "webhook");
-  const failed = all<{ kind: Kind; n: number }>("SELECT kind, COUNT(*) n FROM jobs WHERE brand_id = ? AND status = 'failed' GROUP BY kind", b);
-  const rows = listAgents().filter((a) => a.brand_id === b).flatMap((a) => [...new Set([...(a.published?.resources ?? []), ...a.draft.resources].map((r) => r.name))].map((r) => ({ key: calendarKey(a.id, r), label: `${r} (${a.draft.agentName})` })));
+  const b = w.brand.id, links = await getLinks(b), g = await linkData(b, "google"), hook = await linkData(b, "webhook");
+  const failed = await all<{ kind: Kind; n: number }>("SELECT kind, COUNT(*) n FROM jobs WHERE brand_id = ? AND status = 'failed' GROUP BY kind", b);
+  const rows = (await listAgents()).filter((a) => a.brand_id === b).flatMap((a) => [...new Set([...(a.published?.resources ?? []), ...a.draft.resources].map((r) => r.name))].map((r) => ({ key: calendarKey(a.id, r), label: `${r} (${a.draft.agentName})` })));
   const section = (kind: Kind, title: string, about: string, body: React.ReactNode) => { const l = links.find((x) => x.kind === kind), bad = failed.find((x) => x.kind === kind)?.n;
     return <section className="sheet p-6"><div className="flex items-start justify-between gap-6"><div className="max-w-xl"><h2>{title}</h2><p className="mt-1 text-mute">{about}</p></div><Tag tone={!l ? "off" : l.error ? "problem" : "connected"}>{!l ? "Not connected" : l.error ? "Needs attention" : "Connected"}</Tag></div>
       {l?.error && <p role="alert" className="mt-3 font-semibold text-bad">{l.error}</p>}{l?.synced_at && <p className="hint mt-2">Last updated {stamp(l.synced_at)}</p>}

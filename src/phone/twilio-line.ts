@@ -23,11 +23,13 @@ export function twilioLine(ws: WebSocket) {
     let m: Record<string, string | boolean>;
     try { m = JSON.parse(String(raw)); } catch { return; }
     if (m.type === "setup" && !talk) {
-      const call = one<Call>("SELECT * FROM calls WHERE external_id = ? AND status = 'live'", String(m.callSid));
-      if (!call) return ws.close();
-      id = call.id; talk = new Conversation(id, call.language, voice);
-      talk.await(one<{ text: string }>("SELECT text FROM turns WHERE call_id = ? AND role = 'agent' ORDER BY id LIMIT 1", id)?.text ?? "");
-      void startTwilioRecording(call);
+      void (async () => {
+        const call = await one<Call>("SELECT * FROM calls WHERE external_id = ? AND status = 'live'", String(m.callSid));
+        if (!call) return ws.close();
+        id = call.id; talk = new Conversation(id, call.language, voice);
+        talk.await((await one<{ text: string }>("SELECT text FROM turns WHERE call_id = ? AND role = 'agent' ORDER BY id LIMIT 1", id))?.text ?? "");
+        await startTwilioRecording(call);
+      })().catch((e: Error) => { console.error("Twilio setup:", e.message); ws.close(); });
     } else if (m.type === "prompt" && m.last) { spoken = 0; void talk?.hear(String(m.voicePrompt ?? ""), String(m.lang ?? "")); }
     else if (m.type === "interrupt") talk?.interrupt(String(m.utteranceUntilInterrupt ?? ""));
     else if (m.type === "error") console.error("Twilio live voice:", m.description);
@@ -35,6 +37,6 @@ export function twilioLine(ws: WebSocket) {
   ws.on("close", () => {
     talk?.release();
     // If the line only fell back to the simpler mode, the call carries on there.
-    if (id) setTimeout(() => { const c = getCall(id); if (c?.status === "live" && c.provider !== "twilio-simple") void endCall(id); }, 15_000);
+    if (id) setTimeout(() => { void getCall(id).then((c) => { if (c?.status === "live" && c.provider !== "twilio-simple") return endCall(id); }); }, 15_000);
   });
 }
